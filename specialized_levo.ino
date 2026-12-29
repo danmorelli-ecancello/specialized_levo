@@ -53,6 +53,8 @@ void drawScreen_1(void);
 static const char* LEVO_ADDR  = "cc:af:75:f6:fc:04";
 static const char* UUID_READ  = "00000011-0000-4b49-4e4f-525441474947";
 static const char* UUID_WRITE = "00000021-0000-4b49-4e4f-525441474947";
+static const char* UUID_SET = "00000012-0000-4b49-4e4f-525441474947";
+
 
 static char cellBattBuf[8] = "100";
 static char cellVoltBuf[8] = "4.20";
@@ -120,6 +122,8 @@ static const unsigned long AUTO_SLEEP_MS   = 180000UL;  // 3 minutes at 0 mph
 static const float         MOTION_EPS_MPH  = 0.2f;      // Ignore tiny sensor jitter
 static unsigned long       lastMotionMs    = 0;
 
+static const int ASSIST_STEP_PCT = 5;
+
 
 
 static size_t cfgIdx  = 0;
@@ -143,6 +147,7 @@ static uint8_t assistCfg[3] = { 35, 70, 100 };  // ECO, TRAIL, TURBO %
 
 static NimBLEClient* levoClient = nullptr;
 static NimBLERemoteCharacteristic* chrRead  = nullptr;
+static NimBLERemoteCharacteristic* chrSet = nullptr;
 static NimBLERemoteCharacteristic* chrWrite = nullptr;
 
 enum PollState { POLL_IDLE, POLL_WAIT_REPLY };
@@ -335,10 +340,6 @@ bool decodeFrame(const NimBLEAttValue& raw) {
       refreshDistDisplay(millis());
       if (strcmp(prev, odmBuf) != 0) dirty = true;
     }
-  } else if (sender == 0x01 && chan == 0x04) {
-    float dist = readU32(b, 2) * 0.001f * 0.621371f;
-    snprintf(tmp, sizeof(tmp), "%07.1f", dist);
-    if (strcmp(odmBuf, tmp) != 0) { strcpy(odmBuf, tmp); dirty = true; }
   } else if (sender == 0x02 && chan >= 0x03 && chan <= 0x05) {
     uint8_t val = constrain((int)b[2], 0, 100);
     if (assistCfg[chan - 0x03] != val) {
@@ -381,13 +382,16 @@ bool connectLevo() {
   chrRead = chrWrite = nullptr;
   NimBLEUUID uRead(UUID_READ);
   NimBLEUUID uWrite(UUID_WRITE);
+  NimBLEUUID uSet(UUID_SET);
   for (auto* svc : levoClient->getServices(true)) {
     for (auto* chr : svc->getCharacteristics(true)) {
       const NimBLEUUID& u = chr->getUUID();
       if (u == uRead)  chrRead  = chr;
       if (u == uWrite) chrWrite = chr;
+      if (u == uSet)   chrSet   = chr;
     }
   }
+
   return (chrRead != nullptr && chrWrite != nullptr);
 }
 
@@ -512,6 +516,42 @@ void pollDistButton(unsigned long now) {
   }
 }
 
+bool sendActiveAssistPct(uint8_t modeIdx, uint8_t targetPct) {
+  if (!chrSet || !levoClient || !levoClient->isConnected()) return false;
+  uint8_t frame[3] = { 0x02, (uint8_t)(0x03 + modeIdx), targetPct };
+  return chrSet->writeValue(frame, sizeof(frame), true);
+}
+
+bool edgePressed(DebouncedBtn& entry, unsigned long nowMs) {
+  bool rawPin = digitalRead(entry.pin);
+  if (rawPin != entry.lastReading) {
+    entry.lastReading = rawPin;
+    entry.lastChangeMs = nowMs;
+  }
+  if ((nowMs - entry.lastChangeMs >= DEBOUNCE_MS) && (rawPin != entry.stableState)) {
+    entry.stableState = rawPin;
+    return (entry.stableState == LOW);
+  }
+  return false;
+}
+
+void pollAssistButtons(unsigned long nowMs) {
+  int delta = 0;
+  if (edgePressed(buttons[0], nowMs)) delta = ASSIST_STEP_PCT;
+  if (edgePressed(buttons[1], nowMs)) delta = -ASSIST_STEP_PCT;
+  if (delta == 0) return;
+
+  uint8_t modeIdx = constrain((int)assistSlot - 1, 0, 2);
+  int updated = constrain((int)assistCfg[modeIdx] + delta, 0, 100);
+  if (updated == assistCfg[modeIdx]) return;
+
+  assistCfg[modeIdx] = (uint8_t)updated;
+  syncAssistDisplay();
+  drawDashboard();
+  bool sent = sendActiveAssistPct(modeIdx, assistCfg[modeIdx]);
+  Serial.printf("Assist slot %u -> %u%% (tx=%d)\n", assistSlot, assistCfg[modeIdx], sent);
+}
+
 void updateKeyBatteryOverlay() {
   // Ignore presses right after waking from deep sleep
   if (millis() < 600) return;
@@ -549,6 +589,8 @@ void setup() {
 
   pinMode(BTN_DIST_MODE, INPUT_PULLUP);
   pinMode(BTN_CAD_MODE, INPUT_PULLUP);
+  pinMode(BTN_ASSIST_UP, INPUT_PULLUP);
+  pinMode(BTN_ASSIST_DN, INPUT_PULLUP);
   rideStartMs = millis();
   tripBaselineSet   = false;
   pinMode(WAKE_KEY_PIN, INPUT_PULLUP);
@@ -569,6 +611,7 @@ void loop() {
 
   pollDistButton(now);
   pollCadButton(now);
+  pollAssistButtons(now);
 
   updateKeyBatteryOverlay();  // check if reading the 18650 value
 
