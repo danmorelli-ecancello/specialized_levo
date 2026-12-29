@@ -22,9 +22,9 @@
 
 #define BAT_ADC_PIN   4     // Confirm exact BAT ADC pin on the Waveshare schematic
 #define BAT_DIVIDER   3.0f  // Calibrated from 3.80 V meter / 1.29 V ADC (nominal 3:1 divider)
-// Simple linear 18650 Li-ion estimate (3.20 V empty .. 4.18 V full)
+// Simple linear 18650 Li-ion estimate (3.20 V empty .. 4.10 V full)
 #define BAT_EMPTY 3.20
-#define BAT_FULL 4.12
+#define BAT_FULL 4.10
 
 
 U8G2_ST7305_300X400_F_4W_HW_SPI u8g2(U8G2_R1, RLCD_CS, RLCD_DC, RLCD_RST);
@@ -46,6 +46,7 @@ extern const char* rider_pwr_val_text;
 extern const char* speed_val_text;
 extern const char* volt_val_text;
 extern const char* odm_label_text;
+extern const char* cadence_label_text;
 void drawScreen_1(void);
 
 // Verified Gen 1 Specialized Turbo Levo BLE address & 128-bit UUIDs
@@ -154,6 +155,17 @@ static const float MAX_SPEED_MPH = 28.0f;  // Adjust to 20.0f for Class 1 assist
 enum DistMode { DIST_ODM = 0, DIST_TRIP = 1, DIST_TIME = 2 };
 static DistMode distMode = DIST_ODM;
 
+enum CadMode { CAD_LIVE = 0, CAD_AVG = 1 };
+static CadMode cadMode = CAD_LIVE;
+
+static bool cadBtnStable      = HIGH;
+static bool cadBtnLast        = HIGH;
+static unsigned long cadBtnMs = 0;
+
+static float    latestCadRpm = 0.0f;
+static double   cadSumRpm    = 0.0;
+static uint32_t cadSamples   = 0;
+
 // Trip 
 static float latestOdoMiles    = 0.0f;
 static float tripStartMiles    = 0.0f;
@@ -164,7 +176,7 @@ static unsigned long lastTimeDrawMs = 0;
 
 // low power sleep
 void enterAutoSleep() {
-  Serial.println("Idle timeout (0 mph for 2 min) -> entering deep sleep");
+  Serial.println("Idle timeout (0 mph for 3 min) -> entering deep sleep");
   Serial.flush();
 
   // Disconnect BLE cleanly so the Levo releases its single central slot
@@ -255,6 +267,17 @@ bool decodeFrame(const NimBLEAttValue& raw) {
       currentSpeedMph = mph;
       dirty = true;
     }
+  } else if (sender == 0x01 && chan == 0x01) {
+    float rpm = readU16(b, 2) * 0.1f;
+    latestCadRpm = rpm;
+    if (rpm > 0.5f) {
+      cadSumRpm += rpm;
+      cadSamples++;
+    }
+    char prev[8];
+    strcpy(prev, cadBuf);
+    refreshCadenceDisplay();
+    if (strcmp(prev, cadBuf) != 0) dirty = true;
   } else if (sender == 0x01 && chan == 0x01) {
     int rpm = (int)lroundf(readU16(b, 2) * 0.1f);
     snprintf(tmp, sizeof(tmp), "%03d", constrain(rpm, 0, 999));
@@ -414,6 +437,37 @@ void drawDashboard() {
   u8g2.sendBuffer();
 }
 
+void refreshCadenceDisplay() {
+  if (cadMode == CAD_LIVE) {
+    cadence_label_text = "CADENCE";
+    int rpm = (int)lroundf(latestCadRpm);
+    snprintf(cadBuf, sizeof(cadBuf), "%03d", constrain(rpm, 0, 999));
+  } else {
+    cadence_label_text = "AVG CAD";
+    float avg = (cadSamples > 0) ? (float)(cadSumRpm / (double)cadSamples) : 0.0f;
+    int rpm = (int)lroundf(avg);
+    snprintf(cadBuf, sizeof(cadBuf), "%03d", constrain(rpm, 0, 999));
+  }
+}
+
+void pollCadButton(unsigned long now) {
+  bool reading = digitalRead(BTN_CAD_MODE);
+  if (reading != cadBtnLast) {
+    cadBtnLast = reading;
+    cadBtnMs = now;
+  }
+  if ((now - cadBtnMs >= DEBOUNCE_MS) && (reading != cadBtnStable)) {
+    cadBtnStable = reading;
+    if (cadBtnStable == LOW) {
+      cadMode = (CadMode)((cadMode + 1) % 2);
+      Serial.printf("Cadence mode -> %s\n", (cadMode == CAD_LIVE) ? "LIVE" : "AVG");
+      refreshCadenceDisplay();
+      drawDashboard();
+    }
+  }
+}
+
+
 // Trip/ODM/Time
 void refreshDistDisplay(unsigned long now) {
   if (distMode == DIST_ODM) {
@@ -494,6 +548,7 @@ void setup() {
   setDayMode(true);
 
   pinMode(BTN_DIST_MODE, INPUT_PULLUP);
+  pinMode(BTN_CAD_MODE, INPUT_PULLUP);
   rideStartMs = millis();
   tripBaselineSet   = false;
   pinMode(WAKE_KEY_PIN, INPUT_PULLUP);
@@ -513,6 +568,7 @@ void loop() {
   }
 
   pollDistButton(now);
+  pollCadButton(now);
 
   updateKeyBatteryOverlay();  // check if reading the 18650 value
 

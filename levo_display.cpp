@@ -43,6 +43,7 @@ const char* rider_pwr_val_text = "250";
 const char* speed_val_text = "00";
 const char* volt_val_text = "36.0";
 const char* odm_label_text = "ODM";
+const char* cadence_label_text = "CADENCE";
 
 static void drawBoldStr(u8g2_uint_t x, u8g2_uint_t y, const char* s) {
   u8g2.drawStr(x, y, s);
@@ -130,9 +131,9 @@ void drawScreen_1(void) {
     u8g2.drawStr(362, 198, "w");
     // motor_pwr_meter
     u8g2.drawBox(15, motor_pwr_meter_y, 54, motor_pwr_meter_h);
-    // cadence_test
+    // cadence_text
     u8g2.setFont(u8g2_font_profont22_tr);
-    u8g2.drawStr(307, 260, "CADENCE");
+    u8g2.drawStr(307, 260, cadence_label_text);
     // cadence_val
     u8g2.setFont(Seven_Segment_20);
     drawBoldStr(320, 280, cadence_val_text);
