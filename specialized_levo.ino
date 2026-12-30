@@ -205,7 +205,7 @@ void enterAutoSleep() {
 
 // On board 18650 battery
 static int cellVoltageToPct(float v) {
-  // Simple linear 18650 Li-ion estimate (3.20 V empty .. 4.18 V full)
+  // Simple linear 18650 Li-ion estimate (3.20 V empty .. 4.10 V full)
   int pct = (int)lroundf((v - BAT_EMPTY) / (BAT_FULL - BAT_EMPTY) * 100.0f);
   return constrain(pct, 0, 100);
 }
@@ -328,6 +328,7 @@ bool decodeFrame(const NimBLEAttValue& raw) {
     snprintf(tmp, sizeof(tmp), "%.1f", volts);
     if (strcmp(voltBuf, tmp) != 0) { strcpy(voltBuf, tmp); dirty = true; }
   } else if (sender == 0x01 && chan == 0x04) {
+    if (raw.size() < 6) return false;
     float dist = readU32(b, 2) * 0.001f * 0.621371f;
     latestOdoMiles = dist;
     if (!tripBaselineSet) {
@@ -379,7 +380,7 @@ bool connectLevo() {
   NimBLEAddress rndAddr(LEVO_ADDR, BLE_ADDR_RANDOM);
   if (!levoClient->connect(rndAddr)) return false;
 
-  chrRead = chrWrite = nullptr;
+  chrRead = chrWrite = chrSet = nullptr;
   NimBLEUUID uRead(UUID_READ);
   NimBLEUUID uWrite(UUID_WRITE);
   NimBLEUUID uSet(UUID_SET);
@@ -464,7 +465,6 @@ void pollCadButton(unsigned long now) {
     cadBtnStable = reading;
     if (cadBtnStable == LOW) {
       cadMode = (CadMode)((cadMode + 1) % 2);
-      Serial.printf("Cadence mode -> %s\n", (cadMode == CAD_LIVE) ? "LIVE" : "AVG");
       refreshCadenceDisplay();
       drawDashboard();
     }
@@ -502,7 +502,6 @@ void pollDistButton(unsigned long now) {
     distBtnStable = reading;
     if (distBtnStable == LOW) {
       distMode = (DistMode)((distMode + 1) % 3);
-      Serial.printf("Dist mode -> %d\n", (int)distMode);
       refreshDistDisplay(now);
       drawDashboard();
     }
@@ -549,7 +548,6 @@ void pollAssistButtons(unsigned long nowMs) {
   syncAssistDisplay();
   drawDashboard();
   bool sent = sendActiveAssistPct(modeIdx, assistCfg[modeIdx]);
-  Serial.printf("Assist slot %u -> %u%% (tx=%d)\n", assistSlot, assistCfg[modeIdx], sent);
 }
 
 void updateKeyBatteryOverlay() {
@@ -558,7 +556,6 @@ void updateKeyBatteryOverlay() {
 
   bool held = digitalRead(WAKE_KEY_PIN);
   if (!held) {
-    Serial.println("Button Held");
     float vCell = (analogReadMilliVolts(BAT_ADC_PIN) * 0.001f) * BAT_DIVIDER;
     int pct = cellVoltageToPct(vCell);
     snprintf(cellBattBuf, sizeof(cellBattBuf), "%d", pct);
